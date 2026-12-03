@@ -7,6 +7,9 @@ static int testSetSockOpt(int,int,int,const void *,socklen_t);
 #include "../source/game_room.c"
 #undef setsockopt
 
+/* Ordinary room tests never open a card-only room. An unexpected call fails. */
+#pragma weak labReadInsertedCardControl
+
 static const u64 test_app=UINT64_C(0x01003a400c3da000);
 static int client_fd=-1;
 static u64 tick;

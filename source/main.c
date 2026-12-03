@@ -6,6 +6,7 @@
 #include "lab_log.h"
 #include "game_room.h"
 #include "title_name.h"
+#include "card_control.h"
 
 #ifndef __SWITCH2__
 #error This application must be built against libounce for Switch 2.
@@ -18,6 +19,8 @@
 #define LAB_MIN_HEN_PROTOCOL 6u
 
 static NsApplicationRecord s_titles[TITLE_LIMIT];
+static u64 s_card_title;
+static s32 s_installed_count, s_card_count;
 static s32 s_title_count;
 static unsigned s_selected;
 static char s_title_name[80];
@@ -28,6 +31,40 @@ static SetSysFirmwareVersion s_firmware;
 static bool s_firmware_known;
 static unsigned s_title_language;
 static void draw(void);
+
+static bool selectedIsCard(void) {
+    return s_title_count && s_selected < (unsigned)s_card_count;
+}
+
+static u64 selectedApplication(void) {
+    return selectedIsCard() ? s_card_title
+                            : s_titles[s_selected - s_card_count].application_id;
+}
+
+static bool selectedStubWithInsertedCart(void) {
+    if (!s_title_count || selectedIsCard() || s_title_name[0]) return false;
+    const u64 app_id = selectedApplication();
+    return s_card_count == 1 && s_card_title == app_id;
+}
+
+/* A game card exposes one application ID. Ignore an unexpected count. */
+static bool readInsertedCard(u64 *id) {
+    *id = 0;
+    bool inserted = false;
+    Result rc = nsIsGameCardInserted(&inserted);
+    labLogResult("Check inserted game card", rc);
+    if (R_FAILED(rc) || !inserted) return false;
+    rc = nsEnsureGameCardAccess();
+    labLogResult("Ensure inserted game card access", rc);
+    if (R_FAILED(rc)) return false;
+    s32 count = 0;
+    rc = nsListApplicationIdOnGameCard(id, 1, &count);
+    labLogResult("Read inserted game card application", rc);
+    labLog("Inserted game card application count=%d", count);
+    if (R_FAILED(rc) || count != 1 || !*id) return false;
+    labLog("Card application=%016llx", (unsigned long long)*id);
+    return true;
+}
 
 static void report(const char *stage, Result rc, const char *success, const char *failure) {
     labLogResult(stage, rc);
@@ -41,7 +78,7 @@ static void readTitleName(void) {
        small for some Ounce records. LRP itself uses a 0x36000-byte buffer. */
     size_t control_size = CONTROL_DATA_SIZE;
     NsApplicationControlData *control = calloc(1, control_size);
-    const u64 app_id = s_titles[s_selected].application_id;
+    const u64 app_id = selectedApplication();
     if (!control) {
         labLog("Title %016llx: allocation failed", (unsigned long long)app_id);
         return;
@@ -49,6 +86,19 @@ static void readTitleName(void) {
     _Static_assert(sizeof(NacpStruct) == LabNacpSize, "NACP size");
     _Static_assert(offsetof(NacpStruct, titles_data_format) == LabTitleFormatOffset, "NACP title format");
     _Static_assert(CONTROL_DATA_SIZE > sizeof(NsApplicationControlData), "Use Ounce control-data capacity");
+    if (selectedIsCard()) {
+        size_t card_size = 0;
+        Result card_rc = labReadInsertedCardControl(app_id, control, control_size, &card_size);
+        labLogResult("Read selected cart title control", card_rc);
+        if (R_SUCCEEDED(card_rc)) {
+            LabTitleInfo info;
+            LabTitleResult decoded = labReadTitleName(s_title_name, sizeof(s_title_name),
+                &control->nacp, card_size, s_title_language, &info);
+            labLog("Selected cart title decode: %s format=%u language=%d",
+                labTitleResultName(decoded), info.format, info.language_index);
+            if (decoded == LabTitle_Ok) { free(control); return; }
+        }
+    }
     const struct {
         NsApplicationControlSource source;
         bool modern;
@@ -103,12 +153,19 @@ static void readTitleName(void) {
 
 static void loadTitles(void) {
     s_title_count = 0;
+    s_installed_count = s_card_count = 0;
+    s_card_title = 0;
     s_selected = 0;
     if (!s_ns_ready) return;
-    Result rc = nsListApplicationRecord(s_titles, TITLE_LIMIT, 0, &s_title_count);
-    report("List installed games", rc, "Ready.", "Couldn't load games. See log.");
-    if (R_FAILED(rc) || s_title_count < 0 || s_title_count > TITLE_LIMIT) s_title_count = 0;
-    labLog("application records returned=%d (capacity=%d)", s_title_count, TITLE_LIMIT);
+    Result rc = nsListApplicationRecord(s_titles, TITLE_LIMIT, 0, &s_installed_count);
+    labLogResult("List installed games", rc);
+    if (R_FAILED(rc) || s_installed_count < 0 || s_installed_count > TITLE_LIMIT)
+        s_installed_count = 0;
+    labLog("application records returned=%d (capacity=%d)", s_installed_count, TITLE_LIMIT);
+    s_card_count = readInsertedCard(&s_card_title) ? 1 : 0;
+    s_title_count = s_installed_count + s_card_count;
+    snprintf(s_message, sizeof(s_message), "%s",
+        s_title_count ? "Ready." : "No games found. Insert a card and press Y to refresh.");
     readTitleName();
 }
 
@@ -214,11 +271,19 @@ static void openRoom(void) {
     if(!s_hen_ready || !s_ns_ready || !s_title_count) {
         snprintf(s_message,sizeof(s_message),"Can't create room. Check the game list and log.");return;
     }
+    const u64 application=selectedApplication();
+    const bool card=selectedIsCard() || selectedStubWithInsertedCart();
+    if(card) {
+        u64 current=0;
+        if(!readInsertedCard(&current) || current!=application) {
+            snprintf(s_message,sizeof(s_message),"Selected card is no longer inserted. Press Y to refresh.");
+            return;
+        }
+    }
     snprintf(s_message,sizeof(s_message),"Opening room...");draw();consoleUpdate(NULL);
     char nickname[0x81];readConsoleName(nickname);
-    const u64 application=s_titles[s_selected].application_id;
-    labLog("selected application=%016llx",(unsigned long long)application);
-    report("Create custom game-update room",labGameRoomOpen(&s_sm_proxy,application,nickname),
+    labLog("selected application=%016llx inserted_card=%u",(unsigned long long)application,card);
+    report("Create custom game-update room",labGameRoomOpen(&s_sm_proxy,application,nickname,card),
         "","Couldn't create room. See log.");
 }
 static void drawPlayerName(const char *text) {
@@ -238,8 +303,9 @@ static void drawPlayerName(const char *text) {
 static void draw(void) {
     printf("\x1b[2J\x1b[HLocal Update Tool 1.1.0\n\n");
     if(s_title_count) {
-        printf("Game %u / %d\n%s (%016llX)\n\n",s_selected+1,s_title_count,
-            s_title_name[0]?s_title_name:"Unknown title",(unsigned long long)s_titles[s_selected].application_id);
+        printf("Game %u / %d%s\n%s (%016llX)\n\n",s_selected+1,s_title_count,
+            selectedIsCard()?" [Inserted Cart]":"",
+            s_title_name[0]?s_title_name:"Unknown title",(unsigned long long)selectedApplication());
     } else printf("No games found.\n\n");
     const LabGameRoomStatus *room=labGameRoomGetStatus();
     if(room->open) {
@@ -250,7 +316,13 @@ static void draw(void) {
             (unsigned long long)(room->received/1024),(unsigned long long)(room->total/1024));
         if(room->phase==LabGameRoom_Ready)printf("\nA Receive & install   ");else printf("\n");
         printf("B Close room   + Exit\n");
-    } else printf("D-pad Left/Right Select   L/R Skip 10\nA Create room   Y Refresh   + Exit\n");
+    } else {
+        printf("D-pad Left/Right Select   L/R Skip 10\nA Create room   Y Refresh   + Exit\n");
+        if(selectedStubWithInsertedCart())
+            printf("\nTitle unavailable; using inserted card when opening room.\n");
+        else if(s_title_count && !selectedIsCard() && !s_title_name[0])
+            printf("\nTitle unavailable. Insert its card and select [Inserted Cart].\n");
+    }
     if(s_message[0])printf("\n%s\n",s_message);
     if(!s_log_ready)printf("Logging unavailable.\n");
 }

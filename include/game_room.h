@@ -13,7 +13,7 @@ typedef struct {
     u64 received, total;
 } LabGameRoomStatus;
 
-Result labGameRoomOpen(Service *sm_proxy, u64 application_id, const char *nickname);
+Result labGameRoomOpen(Service *sm_proxy, u64 application_id, const char *nickname, bool card_only);
 void labGameRoomPoll(void);
 void labGameRoomStart(void);
 void labGameRoomClose(void);
