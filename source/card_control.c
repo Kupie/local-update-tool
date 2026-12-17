@@ -11,11 +11,22 @@ Result labReadInsertedCardControl(u64 application_id, void *buffer,
     Result rc = nsEnsureGameCardAccess();
     labLogResult("Card control ensure GameCard access", rc);
     if (R_FAILED(rc)) return rc;
-    u64 card_id = 0; s32 count = 0;
-    rc = nsListApplicationIdOnGameCard(&card_id, 1, &count);
-    labLogResult("Card control read inserted ID", rc);
+    enum { CardCapacity = 16 };
+    u64 card_ids[CardCapacity] = {0};
+    s32 count = 0;
+    rc = nsListApplicationIdOnGameCard(card_ids, CardCapacity, &count);
+    labLogResult("Card control read inserted IDs", rc);
     if (R_FAILED(rc)) return rc;
-    if (count != 1 || card_id != application_id)
+    if (count < 0) count = 0;
+    if (count > CardCapacity) count = CardCapacity;
+    bool card_has_app = false;
+    for (s32 i = 0; i < count; i++) {
+        if (card_ids[i] == application_id) {
+            card_has_app = true;
+            break;
+        }
+    }
+    if (!card_has_app)
         return MAKERESULT(Module_Libnx, LibnxError_BadInput);
 
     rc = ncmInitialize();
