@@ -10,9 +10,9 @@ Once the donor joins, the fork validates that the offered content is a Patch for
 
 ## Use
 
-1. Insert the game-key card on the modded Switch 2. Run [Game-Key Card Placeholder Installer](https://github.com/Kupie/game-key-card-placeholder-installer) and hold **ZR+A** if the card does not already have an NS Application record. The blank HOME tile before the update is expected.
+1. Insert the game-key card on the modded Switch 2. Run [Game-Key Card Placeholder Installer](https://github.com/Kupie/game-key-card-placeholder-installer), select the desired Application ID with Left/Right if the card reports more than one, and hold **ZR+A** if that ID does not already have an NS Application record. The blank HOME tile before the update is expected.
 2. Build this fork with `./build.sh` and copy `dist/switch/local-update-tool/local-update-tool.nro` to `/switch/local-update-tool/local-update-tool.nro` on that console's SD card.
-3. Open Local Update Tool, press **Y** to refresh if needed, select **[Inserted Cart]**, and press **A** to open the room. The same title ID may also appear as a regular NS entry; choose **[Inserted Cart]**.
+3. Open Local Update Tool, press **Y** to refresh if needed, select the matching **[Inserted Cart]** entry (shown as **[Inserted Cart N/M]** on a multi-application card), and press **A** to open the room. The same title ID may also appear as a regular NS entry; choose the card entry.
 4. On the console supplying the update, select the same game, press **+**, then choose **Software Update → Match Version With Local Users** and join the room.
 5. Press **A** on the modded console to receive and install the Patch. Keep the card inserted to play.
 
@@ -23,9 +23,9 @@ The modded console receives from the donor, not the other way around. The update
 
 ## What we verified
 
-With a Pokopia game-key card inserted, the donor supplied Patch `0400A3A01EE4C800` for Application `0400A3A01EE4C000`. NS received and committed it on SD while retaining the Application reference to the GameCard. No base Application was installed to SD or NAND, and the game booted with the card. NS Control lookup also worked after the Patch commit. This successful run used an earlier card-support build; the current source includes upstream 1.1.0 changes and has not been tested with another game-key card.
+With a Pokopia game-key card inserted, the donor supplied Patch `0400A3A01EE4C800` for Application `0400A3A01EE4C000`. NS received and committed it on SD while retaining the Application reference to the GameCard. No base Application was installed to SD or NAND, and the game booted with the card. NS Control lookup also worked after the Patch commit. The multi-application changes were subsequently built and tested on Switch 2 hardware by their contributor.
 
-The card selector currently uses one Application ID reported by the inserted card. A card reporting multiple Application IDs is skipped. The donor must offer a matching Patch; the fork does not download the game from the internet. Pokopia's Patch supplied enough content to boot with its card, but that result has not been checked for other game-key-card titles.
+The card selector lists up to 16 Application IDs reported by the inserted card. IDs beyond the first 16 are not shown. The donor must offer a matching Patch; the fork does not download the game from the internet. Pokopia's Patch supplied enough content to boot with its card, but that result has not been checked for every game-key-card title.
 
 ## Build
 

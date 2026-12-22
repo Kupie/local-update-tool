@@ -322,7 +322,7 @@ static void drawPlayerName(const char *text) {
     name[length]=0;printf("%s",visible?name:"Switch");
 }
 static void draw(void) {
-    printf("\x1b[2J\x1b[HLocal Update Tool 1.1.0\n\n");
+    printf("\x1b[2J\x1b[HLocal Update Tool 1.2.0\n\n");
     if(s_title_count) {
         char tag[48] = "";
         if (selectedIsCard()) {

@@ -26,7 +26,7 @@ author = nacp[0x200:0x300].split(b'\0', 1)[0]
 version = nacp[0x3060:0x3070].split(b'\0', 1)[0]
 assert title == b'Local Update Tool', title
 assert author == b'alzxk11', author
-assert version == b'1.1.0', version
+assert version == b'1.2.0', version
 symbols=subprocess.check_output(['aarch64-none-elf-nm','--defined-only',str(elf_path)],text=True)
 names={line.split()[-1] for line in symbols.splitlines() if line.split()}
 required={'labGameRoomOpen','labCheckDonorVersion','labBuildHostAdvertisement','labPatchKeysFromDelivery','labReceiverStart','__wrap_nsRequestReceiveApplication',
