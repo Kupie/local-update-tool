@@ -27,6 +27,10 @@ With a Pokopia game-key card inserted, the donor supplied Patch `0400A3A01EE4C80
 
 The card selector lists up to 16 Application IDs reported by the inserted card. IDs beyond the first 16 are not shown. The donor must offer a matching Patch; the fork does not download the game from the internet. Pokopia's Patch supplied enough content to boot with its card, but that result has not been checked for every game-key-card title.
 
+## Display and diagnostics
+
+Version 1.2.1 renders UTF-8 game titles and console names with the console's shared fonts, with a console-font fallback. It also reports wireless state and clearer room errors. Thanks to [hellmew](https://github.com/hellmew) for the [upstream PR](https://github.com/AlexTech01/local-update-tool/pull/3).
+
 ## Build
 
 Install [ounce-devkit](https://github.com/ouncebrew/ounce-devkit), `switch-zlib`, Python 3, and `make`, then run `./build.sh`. The NRO and SD-ready zip appear in `dist/`. This fork retains the upstream [MIT license](LICENSE).

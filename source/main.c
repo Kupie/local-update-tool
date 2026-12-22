@@ -394,7 +394,7 @@ static void drawPlayerName(const char *text) {
 }
 static void draw(void) {
     labScreenBeginFrame();
-    labScreenPrintf("Local Update Tool 1.2.0\n\n");
+    labScreenPrintf("Local Update Tool 1.2.1\n\n");
     if(s_title_count) {
         char tag[48] = "";
         if (selectedIsCard()) {
