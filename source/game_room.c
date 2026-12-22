@@ -7,6 +7,7 @@
 #include "donor_version.h"
 #include "lab_log.h"
 #include "launch_version.h"
+#include "card_control.h"
 #include "patch_system_version.h"
 #include <arpa/inet.h>
 #include <errno.h>
@@ -253,11 +254,15 @@ static bool selectCanonical(void) {
 
 /* Construct the native host profile directly. No lcs service, native lobby,
    transfer-memory capture, or LRP coordinator is opened. */
-static Result prepareProfile(u64 application_id, const char *nickname, LdnNetworkConfig *config, u32 *protocol) {
+static Result prepareProfile(u64 application_id, const char *nickname, bool card_only,
+                             LdnNetworkConfig *config, u32 *protocol) {
     Result rc=nsGetApplicationDeliveryInfo(s_room.local_delivery,LabDeliveryMaxRecords,
         application_id,2,&s_room.local_delivery_count);
     labLogResult("NS read local application delivery info",rc);
-    if(R_FAILED(rc))return rc;
+    if(R_FAILED(rc) && card_only) {
+        labLog("Card application has no local delivery records; using empty local version");
+        s_room.local_delivery_count=0;
+    } else if(R_FAILED(rc))return rc;
     if(s_room.local_delivery_count<0 || s_room.local_delivery_count>LabDeliveryMaxRecords)return badInput();
     *protocol=labDeliveryProtocol(s_room.local_delivery,(unsigned)s_room.local_delivery_count);
     if(!*protocol)return badInput();
@@ -274,7 +279,14 @@ static Result prepareProfile(u64 application_id, const char *nickname, LdnNetwor
         rc=nsGetApplicationControlData2(NsApplicationControlSource_Storage,application_id,
             s_room.control_data,capacity,0,0,&actual,&unused);
     }
-    labLogResult("NS read local control data",rc);
+    if(card_only && (R_FAILED(rc) || actual<0x4000 || actual>capacity)) {
+        size_t card_size=0;
+        Result card_rc=labReadInsertedCardControl(application_id,s_room.control_data,
+            capacity,&card_size);
+        labLogResult("Read inserted-card Control fallback",card_rc);
+        if(R_SUCCEEDED(card_rc)) { rc=0; actual=card_size; }
+    }
+    labLogResult("Read local control data",rc);
     if(R_FAILED(rc))return rc;
     if(actual<0x4000 || actual>capacity)return badInput();
     s_room.control_data_size=(size_t)actual;
@@ -538,7 +550,7 @@ static bool isLdnPeer(u32 address) {
     return false;
 }
 
-Result labGameRoomOpen(Service *sm_proxy, u64 application_id, const char *nickname) {
+Result labGameRoomOpen(Service *sm_proxy, u64 application_id, const char *nickname, bool card_only) {
     if (s_room.status.open || !sm_proxy || !application_id || !nickname) return badInput();
     memset(&s_room, 0, sizeof(s_room));
     s_room.listener = s_room.peer = -1;
@@ -555,7 +567,7 @@ Result labGameRoomOpen(Service *sm_proxy, u64 application_id, const char *nickna
     labLogResult("Game room acquire NS RequestServerStopper", rc);
     if (R_SUCCEEDED(rc)) s_room.stopper_open = true;
     LdnNetworkConfig config; u32 protocol = 0;
-    if (R_SUCCEEDED(rc)) rc = prepareProfile(application_id, nickname, &config, &protocol);
+    if (R_SUCCEEDED(rc)) rc = prepareProfile(application_id, nickname, card_only, &config, &protocol);
     if (R_SUCCEEDED(rc)) {
         rc = ldnInitialize(LdnServiceType_System); s_room.ldn_ready = R_SUCCEEDED(rc);
         labLogResult("Game room initialize own LDN service", rc);

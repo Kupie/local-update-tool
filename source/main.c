@@ -6,28 +6,138 @@
 #include "lab_log.h"
 #include "game_room.h"
 #include "title_name.h"
+#include "card_control.h"
+#include "text_screen.h"
 
 #ifndef __SWITCH2__
 #error This application must be built against libounce for Switch 2.
 #endif
 
 #define TITLE_LIMIT 256
+#define CARD_TITLE_LIMIT 16
 #define CONTROL_DATA_SIZE 0x36000u
 #define CONTROL_DATA_MAX_SIZE 0x80000u
 #define NS_CONTROL_BUFFER_TOO_SMALL 0x5010u
 #define LAB_MIN_HEN_PROTOCOL 6u
+#define LDN_RESULT_DISABLED 0x00002ccbu
+#define LDN_RESULT_AIRPLANE_MODE 0x00002ecbu
+#define NS_RESULT_NO_LOCAL_DELIVERY 0x00067c10u
 
 static NsApplicationRecord s_titles[TITLE_LIMIT];
+static u64 s_card_titles[CARD_TITLE_LIMIT];
+static s32 s_installed_count, s_card_count;
 static s32 s_title_count;
 static unsigned s_selected;
-static char s_title_name[80];
-static char s_message[160] = "Ready.";
+static char s_title_name[256];
+static char s_message[200] = "Ready.";
 static bool s_ns_ready, s_hen_ready, s_log_ready;
 static Service s_hen, s_sm_proxy;
 static SetSysFirmwareVersion s_firmware;
 static bool s_firmware_known;
+static bool s_wireless_known, s_wireless_enabled;
 static unsigned s_title_language;
 static void draw(void);
+
+static bool selectedIsCard(void) {
+    return s_title_count && s_selected < (unsigned)s_card_count;
+}
+
+static u64 selectedApplication(void) {
+    return selectedIsCard() ? s_card_titles[s_selected]
+                            : s_titles[s_selected - s_card_count].application_id;
+}
+
+static bool insertedCardHas(u64 app_id) {
+    for (s32 i = 0; i < s_card_count; i++) {
+        if (s_card_titles[i] == app_id) return true;
+    }
+    return false;
+}
+
+static bool selectedStubWithInsertedCart(void) {
+    if (!s_title_count || selectedIsCard() || s_title_name[0]) return false;
+    return insertedCardHas(selectedApplication());
+}
+
+static s32 readInsertedCards(u64 *ids, s32 capacity) {
+    if (!ids || capacity <= 0) return 0;
+    memset(ids, 0, (size_t)capacity * sizeof(*ids));
+    bool inserted = false;
+    Result rc = nsIsGameCardInserted(&inserted);
+    labLogResult("Check inserted game card", rc);
+    if (R_FAILED(rc) || !inserted) return 0;
+    rc = nsEnsureGameCardAccess();
+    labLogResult("Ensure inserted game card access", rc);
+    if (R_FAILED(rc)) return 0;
+    s32 raw_count = 0;
+    rc = nsListApplicationIdOnGameCard(ids, capacity, &raw_count);
+    labLogResult("Read inserted game card applications", rc);
+    labLog("Inserted game card application count=%d", raw_count);
+    if (R_FAILED(rc) || raw_count <= 0) return 0;
+    if (raw_count > capacity) raw_count = capacity;
+    s32 valid = 0;
+    for (s32 i = 0; i < raw_count; i++) {
+        if (!ids[i]) continue;
+        ids[valid++] = ids[i];
+        labLog("Card application[%d]=%016llx", valid - 1, (unsigned long long)ids[i]);
+    }
+    return valid;
+}
+
+static void checkWirelessState(void) {
+    bool known = false;
+    bool enabled = true;
+    Result nrc = nifmInitialize(NifmServiceType_User);
+    if (R_SUCCEEDED(nrc)) {
+        bool nifm_enabled = false;
+        nrc = nifmIsWirelessCommunicationEnabled(&nifm_enabled);
+        nifmExit();
+        labLog("Wireless check (nifm): rc=%08x enabled=%u", nrc, nifm_enabled);
+        if (R_SUCCEEDED(nrc)) {
+            known = true;
+            if (!nifm_enabled) enabled = false;
+        }
+    } else {
+        labLogResult("Initialize nifm for wireless check (diagnostic only)", nrc);
+    }
+    if (serviceIsActive(&s_hen)) {
+        Handle handle = INVALID_HANDLE;
+        Result src = henGetSettingsSession(&s_hen, &handle);
+        if (R_SUCCEEDED(src)) {
+            Service settings;
+            serviceCreate(&settings, handle);
+            u8 wlan_flag = 0;
+            /* set:sys GetWirelessLanEnableFlag (cmd 73). */
+            src = serviceDispatchOut(&settings, 73, wlan_flag);
+            serviceClose(&settings);
+            labLog("Wireless check (set:sys): rc=%08x wlan_enabled=%u", src, wlan_flag & 1u);
+            if (R_SUCCEEDED(src)) {
+                known = true;
+                if (!(wlan_flag & 1u)) enabled = false;
+            }
+        }
+    }
+    s_wireless_known = known;
+    s_wireless_enabled = enabled;
+}
+
+static void formatRoomError(Result rc) {
+    const unsigned module = R_MODULE(rc);
+    const unsigned desc = R_DESCRIPTION(rc);
+    if (rc == LDN_RESULT_AIRPLANE_MODE || rc == LDN_RESULT_DISABLED) {
+        snprintf(s_message, sizeof(s_message),
+            "Wireless/LDN disabled (%04u-%04u / 0x%08x). Disable Airplane Mode (or enable Wi-Fi) and retry.",
+            2000u + module, desc, rc);
+    } else if (rc == NS_RESULT_NO_LOCAL_DELIVERY) {
+        snprintf(s_message, sizeof(s_message),
+            "No local delivery info for this game (%04u-%04u / 0x%08x). Insert gamecard or check install.",
+            2000u + module, desc, rc);
+    } else {
+        snprintf(s_message, sizeof(s_message),
+            "Couldn't create room (%04u-%04u / 0x%08x). See log.",
+            2000u + module, desc, rc);
+    }
+}
 
 static void report(const char *stage, Result rc, const char *success, const char *failure) {
     labLogResult(stage, rc);
@@ -41,7 +151,7 @@ static void readTitleName(void) {
        small for some Ounce records. LRP itself uses a 0x36000-byte buffer. */
     size_t control_size = CONTROL_DATA_SIZE;
     NsApplicationControlData *control = calloc(1, control_size);
-    const u64 app_id = s_titles[s_selected].application_id;
+    const u64 app_id = selectedApplication();
     if (!control) {
         labLog("Title %016llx: allocation failed", (unsigned long long)app_id);
         return;
@@ -49,6 +159,23 @@ static void readTitleName(void) {
     _Static_assert(sizeof(NacpStruct) == LabNacpSize, "NACP size");
     _Static_assert(offsetof(NacpStruct, titles_data_format) == LabTitleFormatOffset, "NACP title format");
     _Static_assert(CONTROL_DATA_SIZE > sizeof(NsApplicationControlData), "Use Ounce control-data capacity");
+    if (selectedIsCard()) {
+        size_t card_size = 0;
+        Result card_rc = labReadInsertedCardControl(app_id, control, control_size, &card_size);
+        labLogResult("Read selected cart title control", card_rc);
+        if (R_SUCCEEDED(card_rc)) {
+            LabTitleInfo info;
+            LabTitleResult decoded = labReadTitleName(s_title_name, sizeof(s_title_name),
+                &control->nacp, card_size, s_title_language, &info);
+            labLog("Selected cart title decode: %s format=%u language=%d",
+                labTitleResultName(decoded), info.format, info.language_index);
+            if (decoded == LabTitle_Ok) {
+                labLog("Title name: %s", s_title_name);
+                free(control);
+                return;
+            }
+        }
+    }
     const struct {
         NsApplicationControlSource source;
         bool modern;
@@ -96,19 +223,30 @@ static void readTitleName(void) {
             &control->nacp, actual, s_title_language, &info);
         labLog("Title decode: %s format=%u compressed_size=%u language=%d",
             labTitleResultName(decoded), info.format, info.compressed_size, info.language_index);
-        if (decoded == LabTitle_Ok) break;
+        if (decoded == LabTitle_Ok) {
+            labLog("Title name: %s", s_title_name);
+            break;
+        }
     }
     free(control);
 }
 
 static void loadTitles(void) {
     s_title_count = 0;
+    s_installed_count = s_card_count = 0;
+    memset(s_card_titles, 0, sizeof(s_card_titles));
     s_selected = 0;
+    checkWirelessState();
     if (!s_ns_ready) return;
-    Result rc = nsListApplicationRecord(s_titles, TITLE_LIMIT, 0, &s_title_count);
-    report("List installed games", rc, "Ready.", "Couldn't load games. See log.");
-    if (R_FAILED(rc) || s_title_count < 0 || s_title_count > TITLE_LIMIT) s_title_count = 0;
-    labLog("application records returned=%d (capacity=%d)", s_title_count, TITLE_LIMIT);
+    Result rc = nsListApplicationRecord(s_titles, TITLE_LIMIT, 0, &s_installed_count);
+    labLogResult("List installed games", rc);
+    if (R_FAILED(rc) || s_installed_count < 0 || s_installed_count > TITLE_LIMIT)
+        s_installed_count = 0;
+    labLog("application records returned=%d (capacity=%d)", s_installed_count, TITLE_LIMIT);
+    s_card_count = readInsertedCards(s_card_titles, CARD_TITLE_LIMIT);
+    s_title_count = s_installed_count + s_card_count;
+    snprintf(s_message, sizeof(s_message), "%s",
+        s_title_count ? "Ready." : "No games found. Insert a card and press Y to refresh.");
     readTitleName();
 }
 
@@ -214,12 +352,31 @@ static void openRoom(void) {
     if(!s_hen_ready || !s_ns_ready || !s_title_count) {
         snprintf(s_message,sizeof(s_message),"Can't create room. Check the game list and log.");return;
     }
-    snprintf(s_message,sizeof(s_message),"Opening room...");draw();consoleUpdate(NULL);
+    const u64 application=selectedApplication();
+    const bool card=selectedIsCard() || selectedStubWithInsertedCart();
+    if(card) {
+        u64 current[CARD_TITLE_LIMIT];
+        s32 current_count = readInsertedCards(current, CARD_TITLE_LIMIT);
+        bool found = false;
+        for (s32 i = 0; i < current_count; i++) {
+            if (current[i] == application) {
+                found = true;
+                break;
+            }
+        }
+        if(!found) {
+            snprintf(s_message,sizeof(s_message),"Selected card is no longer inserted. Press Y to refresh.");
+            return;
+        }
+    }
+    checkWirelessState();
+    snprintf(s_message,sizeof(s_message),"Opening room...");draw();labScreenPresent();
     char nickname[0x81];readConsoleName(nickname);
-    const u64 application=s_titles[s_selected].application_id;
-    labLog("selected application=%016llx",(unsigned long long)application);
-    report("Create custom game-update room",labGameRoomOpen(&s_sm_proxy,application,nickname),
-        "","Couldn't create room. See log.");
+    labLog("selected application=%016llx inserted_card=%u",(unsigned long long)application,card);
+    Result rc=labGameRoomOpen(&s_sm_proxy,application,nickname,card);
+    labLogResult("Create custom game-update room",rc);
+    if(R_SUCCEEDED(rc))s_message[0]=0;
+    else formatRoomError(rc);
 }
 static void drawPlayerName(const char *text) {
     char name[80];size_t length=0;
@@ -233,32 +390,51 @@ static void drawPlayerName(const char *text) {
         unsigned char c=(unsigned char)text[i];name[i]=c<0x20 || c==0x7f?' ':(char)c;
         if(c>' ' && c!=0x7f)visible=true;
     }
-    name[length]=0;printf("%s",visible?name:"Switch");
+    name[length]=0;labScreenPrintUtf8(visible?name:"Switch");
 }
 static void draw(void) {
-    printf("\x1b[2J\x1b[HLocal Update Tool 1.1.0\n\n");
+    labScreenBeginFrame();
+    labScreenPrintf("Local Update Tool 1.2.1\n\n");
     if(s_title_count) {
-        printf("Game %u / %d\n%s (%016llX)\n\n",s_selected+1,s_title_count,
-            s_title_name[0]?s_title_name:"Unknown title",(unsigned long long)s_titles[s_selected].application_id);
-    } else printf("No games found.\n\n");
+        char tag[48] = "";
+        if (selectedIsCard()) {
+            if (s_card_count > 1)
+                snprintf(tag, sizeof(tag), " [Inserted Cart %u/%d]", s_selected + 1, s_card_count);
+            else
+                snprintf(tag, sizeof(tag), " [Inserted Cart]");
+        }
+        labScreenPrintf("Game %u / %d%s\n%s (%016llX)\n\n",s_selected+1,s_title_count,
+            tag,
+            s_title_name[0]?s_title_name:"Unknown title",(unsigned long long)selectedApplication());
+    } else labScreenPrintf("No games found.\n\n");
     const LabGameRoomStatus *room=labGameRoomGetStatus();
     if(room->open) {
-        printf("%s\nPlayers: %u / 2\n  ",room->message,room->peer_joined?2:1);
-        drawPlayerName(room->local_name);printf(" (you)\n");
-        if(room->peer_joined){printf("  ");drawPlayerName(room->peer_name);printf("\n");}
-        if(room->total)printf("\nGame data: %llu / %llu KiB\n",
+        labScreenPrintf("%s\nPlayers: %u / 2\n  ",room->message,room->peer_joined?2:1);
+        drawPlayerName(room->local_name);labScreenPrintf(" (you)\n");
+        if(room->peer_joined){labScreenPrintf("  ");drawPlayerName(room->peer_name);labScreenPrintf("\n");}
+        if(room->total)labScreenPrintf("\nGame data: %llu / %llu KiB\n",
             (unsigned long long)(room->received/1024),(unsigned long long)(room->total/1024));
-        if(room->phase==LabGameRoom_Ready)printf("\nA Receive & install   ");else printf("\n");
-        printf("B Close room   + Exit\n");
-    } else printf("D-pad Left/Right Select   L/R Skip 10\nA Create room   Y Refresh   + Exit\n");
-    if(s_message[0])printf("\n%s\n",s_message);
-    if(!s_log_ready)printf("Logging unavailable.\n");
+        if(room->phase==LabGameRoom_Ready)labScreenPrintf("\nA Receive & install   ");else labScreenPrintf("\n");
+        labScreenPrintf("B Close room   + Exit\n");
+    } else {
+        if(s_wireless_known && !s_wireless_enabled)
+            labScreenPrintf("Warning: Wireless/Wi-Fi is OFF (Airplane Mode). Local update needs Wi-Fi ON.\n\n");
+        labScreenPrintf("D-pad Left/Right Select   L/R Skip 10\nA Create room   Y Refresh   + Exit\n");
+        if(selectedStubWithInsertedCart())
+            labScreenPrintf("\nTitle unavailable; using inserted card when opening room.\n");
+        else if(s_title_count && !selectedIsCard() && !s_title_name[0])
+            labScreenPrintf("\nTitle unavailable. Insert its card and select [Inserted Cart].\n");
+    }
+    if(s_message[0])labScreenPrintf("\n%s\n",s_message);
+    if(!s_log_ready)labScreenPrintf("Logging unavailable.\n");
 }
 
 int main(int argc,char **argv) {
-    (void)argc;(void)argv;consoleInit(NULL);
+    (void)argc;(void)argv;
+    s_log_ready=labLogOpen();
+    labScreenInit();
     padConfigureInput(1,HidNpadStyleSet_NpadStandard);PadState pad;padInitializeDefault(&pad);
-    s_log_ready=labLogOpen();printf("Local Update Tool\n\nLoading...\n");consoleUpdate(NULL);
+    labScreenBeginFrame();labScreenPrintf("Local Update Tool\n\nLoading...\n");labScreenPresent();
     initializeServices();bool dirty=true;
     while(appletMainLoop()) {
         padUpdate(&pad);u64 down=padGetButtonsDown(&pad);
@@ -284,8 +460,8 @@ int main(int argc,char **argv) {
             if(down&HidNpadButton_Y){loadTitles();dirty=true;}
             if(down&HidNpadButton_A){openRoom();dirty=true;}
         }
-        if(dirty){draw();dirty=false;}consoleUpdate(NULL);
+        if(dirty){draw();dirty=false;}labScreenPresent();
     }
     labGameRoomClose();if(s_ns_ready)nsExit();serviceClose(&s_sm_proxy);serviceClose(&s_hen);
-    labLog("app exited");labLogClose();consoleExit(NULL);return 0;
+    labLog("app exited");labLogClose();labScreenExit();return 0;
 }

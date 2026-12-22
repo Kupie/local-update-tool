@@ -4,12 +4,12 @@ include $(DEVKITPRO)/libounce/switch2_rules
 TARGET := local-update-tool
 APP_TITLE := Local Update Tool
 APP_AUTHOR := alzxk11
-APP_VERSION := 1.1.0
+APP_VERSION := 1.2.1
 ARCH := $(SWITCH2_CPU) -mtp=soft -fPIE
 CFLAGS := -std=gnu11 -g -O2 -Wall -Wextra -Werror -ffunction-sections -fdata-sections $(ARCH) \
           -Iinclude -I$(LIBNX)/include -I$(PORTLIBS)/include
 LDFLAGS := -specs=$(LIBNX)/switch.specs -g $(ARCH) -Wl,-Map,$(TARGET).map -Wl,--wrap=smGetServiceWrapper -Wl,--wrap=nsRequestReceiveApplication
-LIBS := -lkaihen -lnx -lz
+LIBS := -lkaihen -lnx -lz -lm
 OFILES := $(patsubst source/%.c,build/%.o,$(wildcard source/*.c))
 NROFLAGS := --nacp=$(TARGET).nacp --icon=$(LIBNX)/default_icon.jpg
 
