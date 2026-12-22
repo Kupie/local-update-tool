@@ -10,8 +10,8 @@ Once the donor joins, the fork validates that the offered content is a Patch for
 
 ## Use
 
-1. Insert the game-key card on the modded Switch 2. Run [Game-Key Card Placeholder Installer](https://github.com/Kupie/game-key-card-placeholder-installer), select the desired Application ID with Left/Right if the card reports more than one, and hold **ZR+A** if that ID does not already have an NS Application record. The blank HOME tile before the update is expected.
-2. Build this fork with `./build.sh` and copy `dist/switch/local-update-tool/local-update-tool.nro` to `/switch/local-update-tool/local-update-tool.nro` on that console's SD card.
+1. Download [Game-Key Card Placeholder Installer](https://github.com/Kupie/game-key-card-placeholder-installer/releases/latest) and copy its NRO to `/switch/game-key-card-placeholder-installer/` on the modded Switch 2. Insert the game-key card, run the installer, select the desired Application ID with Left/Right if the card reports more than one, and hold **ZR+A** if that ID does not already have an NS Application record. The blank HOME tile before the update is expected.
+2. Download [the latest Local Update Tool release](https://github.com/Kupie/local-update-tool/releases/latest) and copy `local-update-tool.nro` to `/switch/local-update-tool/local-update-tool.nro` on that console's SD card.
 3. Open Local Update Tool, press **Y** to refresh if needed, select the matching **[Inserted Cart]** entry (shown as **[Inserted Cart N/M]** on a multi-application card), and press **A** to open the room. The same title ID may also appear as a regular NS entry; choose the card entry.
 4. On the console supplying the update, select the same game, press **+**, then choose **Software Update → Match Version With Local Users** and join the room.
 5. Press **A** on the modded console to receive and install the Patch. Keep the card inserted to play.
